@@ -1,0 +1,1793 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OS Simulator - Principles of Operating Systems Project</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #f4f6fa;
+      --panel: #ffffff;
+      --header: #1f3a5f;
+      --accent: #2e6fd8;
+      --text: #1d2430;
+      --muted: #5b6676;
+      --grid: #c9d1dd;
+      --hit: #2f9e5b;
+      --fault: #d64545;
+      --free: #e9edf3;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      background-color: var(--bg);
+      color: var(--text);
+      margin: 0;
+    }
+
+    .custom-scroll::-webkit-scrollbar {
+      height: 8px;
+      width: 8px;
+    }
+    .custom-scroll::-webkit-scrollbar-track {
+      background: #eef2f7;
+      border-radius: 9999px;
+    }
+    .custom-scroll::-webkit-scrollbar-thumb {
+      background: #bcc6d6;
+      border-radius: 9999px;
+    }
+    .custom-scroll::-webkit-scrollbar-thumb:hover {
+      background: #9aa7bc;
+    }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col bg-[#f4f6fa] text-[#1d2430]">
+  <header class="bg-[#1f3a5f] text-white shadow-sm sticky top-0 z-30">
+    <div class="max-w-[1440px] mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-3">
+      <button
+        id="brand-home-btn"
+        type="button"
+        class="flex items-center gap-2.5 text-left font-bold text-lg sm:text-xl tracking-tight hover:opacity-90 transition rounded-lg focus:outline-none"
+      >
+        <span>OS Simulator</span>
+      </button>
+
+      <nav class="hidden md:flex items-center gap-2 text-xs lg:text-sm text-[#c8d6ea]">
+        <button data-nav="cpu" class="top-nav-btn px-2.5 py-1.5 rounded-lg hover:bg-white/10 transition">
+          CPU Scheduling
+        </button>
+        <span class="opacity-50">|</span>
+        <button data-nav="mem" class="top-nav-btn px-2.5 py-1.5 rounded-lg hover:bg-white/10 transition">
+          Contiguous Memory Allocation
+        </button>
+        <span class="opacity-50">|</span>
+        <button data-nav="page" class="top-nav-btn px-2.5 py-1.5 rounded-lg hover:bg-white/10 transition">
+          Page Replacement
+        </button>
+      </nav>
+    </div>
+  </header>
+
+  <main id="app-root" class="flex-1 flex flex-col"></main>
+
+  <div id="modal-box" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/40 backdrop-blur-[1px] p-4">
+    <div class="bg-white rounded-2xl border border-[#d5dce8] shadow-xl max-w-md w-full p-6 space-y-4">
+      <div class="flex items-start justify-between gap-3">
+        <h3 id="modal-title" class="text-lg font-bold text-[#1f3a5f]">Notice</h3>
+        <button id="modal-close-x" type="button" class="text-slate-400 hover:text-slate-700 text-xl leading-none px-1">&times;</button>
+      </div>
+      <p id="modal-message" class="text-sm text-[#1d2430] leading-relaxed"></p>
+      <div id="modal-actions" class="flex justify-end gap-2 pt-2"></div>
+    </div>
+  </div>
+
+  <script>
+    const PALETTE = [
+      "#4e79a7", "#f28e2b", "#59a14f", "#e15759",
+      "#76b7b2", "#edc948", "#b07aa1", "#ff9da7",
+      "#9c755f", "#86bcb6", "#8cd17d", "#a0cbe8"
+    ];
+
+    const state = {
+      screen: "menu",
+      liveTimer: null,
+      playTimers: { FIFO: null, Optimal: null, LRU: null },
+      pageViews: {}
+    };
+
+    function colorFor(label) {
+      const m = /^P(\d+)$/.exec(String(label || "").trim());
+      if (!m) return "#bfc5cf";
+      return PALETTE[(parseInt(m[1], 10) - 1) % PALETTE.length];
+    }
+
+    function fmt(x) {
+      if (x === null || x === undefined || Number.isNaN(x)) return "-";
+      if (typeof x === "number") {
+        if (Number.isInteger(x)) return String(x);
+        return x.toFixed(2);
+      }
+      return String(x);
+    }
+
+    function parseInts(text, field, { allowEmpty = false, positive = false } = {}) {
+      const cleaned = String(text || "").trim();
+      const parts = cleaned ? cleaned.split(/[,\s]+/).filter(Boolean) : [];
+      if (parts.length === 0) {
+        if (allowEmpty) return [];
+        throw new Error(`${field}: please enter at least one value.`);
+      }
+      const values = [];
+      for (const t of parts) {
+        if (!/^\d+$/.test(t)) {
+          throw new Error(`${field}: '${t}' is not a valid non-negative whole number.`);
+        }
+        const v = parseInt(t, 10);
+        if (positive && v <= 0) {
+          throw new Error(`${field}: values must be greater than 0.`);
+        }
+        values.push(v);
+      }
+      return values;
+    }
+
+    function openModal({ title, message, buttons }) {
+      const box = document.getElementById("modal-box");
+      document.getElementById("modal-title").textContent = title || "Notice";
+      document.getElementById("modal-message").textContent = message || "";
+      const actionsEl = document.getElementById("modal-actions");
+      actionsEl.innerHTML = "";
+
+      (buttons || [{ label: "OK", primary: true }]).forEach((btn) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.textContent = btn.label;
+        b.className = btn.primary
+          ? "px-4 py-2 rounded-xl bg-[#2e6fd8] hover:bg-[#1f57b3] text-white text-sm font-semibold transition"
+          : "px-4 py-2 rounded-xl bg-[#e8ecf3] hover:bg-[#dce2ed] text-[#1d2430] text-sm font-semibold transition";
+        b.addEventListener("click", () => {
+          closeModal();
+          if (btn.onClick) btn.onClick();
+        });
+        actionsEl.appendChild(b);
+      });
+
+      box.classList.remove("hidden");
+      box.classList.add("flex");
+    }
+
+    function closeModal() {
+      const box = document.getElementById("modal-box");
+      box.classList.add("hidden");
+      box.classList.remove("flex");
+    }
+
+    document.getElementById("modal-close-x").addEventListener("click", closeModal);
+    document.getElementById("modal-box").addEventListener("click", (e) => {
+      if (e.target.id === "modal-box") closeModal();
+    });
+
+    function clearAllPlayTimers() {
+      Object.keys(state.playTimers).forEach((k) => {
+        if (state.playTimers[k]) {
+          clearInterval(state.playTimers[k]);
+          state.playTimers[k] = null;
+        }
+      });
+    }
+
+    function makeProcesses(arrivals, bursts, names = []) {
+      return bursts.map((burst, i) => ({
+        pid: names && names[i] ? names[i] : `P${i + 1}`,
+        arrival: i < arrivals.length ? arrivals[i] : 0,
+        burst,
+        index: i
+      }));
+    }
+
+    function addSegment(gantt, label, start, end) {
+      if (end <= start) return;
+      if (gantt.length > 0 && gantt[gantt.length - 1][0] === label && gantt[gantt.length - 1][2] === start) {
+        gantt[gantt.length - 1] = [label, gantt[gantt.length - 1][1], end];
+      } else {
+        gantt.push([label, start, end]);
+      }
+    }
+
+    function buildCpuResult(name, procs, gantt, completion, firstRun) {
+      const rows = procs.map((p) => {
+        const ct = completion[p.pid];
+        const tat = ct - p.arrival;
+        const wt = tat - p.burst;
+        return {
+          pid: p.pid,
+          arrival: p.arrival,
+          burst: p.burst,
+          completion: ct,
+          turnaround: tat,
+          waiting: wt,
+          response: firstRun[p.pid] - p.arrival
+        };
+      });
+      const n = rows.length || 1;
+      return {
+        name,
+        gantt,
+        rows,
+        avg_wt: rows.reduce((acc, r) => acc + r.waiting, 0) / n,
+        avg_tat: rows.reduce((acc, r) => acc + r.turnaround, 0) / n
+      };
+    }
+
+    function fcfs(procs) {
+      const order = [...procs].sort((a, b) => (a.arrival - b.arrival) || (a.index - b.index));
+      let time = 0;
+      const gantt = [], completion = {}, firstRun = {};
+      for (const p of order) {
+        if (time < p.arrival) {
+          addSegment(gantt, "Idle", time, p.arrival);
+          time = p.arrival;
+        }
+        firstRun[p.pid] = time;
+        addSegment(gantt, p.pid, time, time + p.burst);
+        time += p.burst;
+        completion[p.pid] = time;
+      }
+      return buildCpuResult("FCFS", procs, gantt, completion, firstRun);
+    }
+
+    function sjfNonPreemptive(procs) {
+      const remaining = [...procs];
+      let time = 0;
+      const gantt = [], completion = {}, firstRun = {};
+      while (remaining.length > 0) {
+        const ready = remaining.filter((p) => p.arrival <= time);
+        if (ready.length === 0) {
+          const nxt = Math.min(...remaining.map((p) => p.arrival));
+          addSegment(gantt, "Idle", time, nxt);
+          time = nxt;
+          continue;
+        }
+        ready.sort((a, b) => (a.burst - b.burst) || (a.arrival - b.arrival) || (a.index - b.index));
+        const p = ready[0];
+        firstRun[p.pid] = time;
+        addSegment(gantt, p.pid, time, time + p.burst);
+        time += p.burst;
+        completion[p.pid] = time;
+        remaining.splice(remaining.indexOf(p), 1);
+      }
+      return buildCpuResult("SJF (Non-Preemptive)", procs, gantt, completion, firstRun);
+    }
+
+    function sjfPreemptive(procs) {
+      const rem = {};
+      procs.forEach((p) => { rem[p.pid] = p.burst; });
+      let done = 0;
+      let time = 0;
+      const n = procs.length;
+      const gantt = [], completion = {}, firstRun = {};
+
+      while (done < n) {
+        const ready = procs.filter((p) => p.arrival <= time && rem[p.pid] > 0);
+        if (ready.length === 0) {
+          const nxt = Math.min(...procs.filter((p) => rem[p.pid] > 0).map((p) => p.arrival));
+          addSegment(gantt, "Idle", time, nxt);
+          time = nxt;
+          continue;
+        }
+        ready.sort((a, b) => (rem[a.pid] - rem[b.pid]) || (a.arrival - b.arrival) || (a.index - b.index));
+        const p = ready[0];
+        if (!(p.pid in firstRun)) firstRun[p.pid] = time;
+        addSegment(gantt, p.pid, time, time + 1);
+        rem[p.pid] -= 1;
+        time += 1;
+        if (rem[p.pid] === 0) {
+          completion[p.pid] = time;
+          done += 1;
+        }
+      }
+      return buildCpuResult("SJF (Preemptive / SRTF)", procs, gantt, completion, firstRun);
+    }
+
+    function roundRobin(procs, quantum) {
+      if (!quantum || quantum <= 0) {
+        throw new Error("Quantum must be a positive number");
+      }
+      const order = [...procs].sort((a, b) => (a.arrival - b.arrival) || (a.index - b.index));
+      const rem = {};
+      procs.forEach((p) => { rem[p.pid] = p.burst; });
+      const queue = [];
+      let time = 0;
+      let i = 0;
+      const n = order.length;
+      const gantt = [], completion = {}, firstRun = {};
+
+      function admit(upTo) {
+        while (i < n && order[i].arrival <= upTo) {
+          queue.push(order[i]);
+          i += 1;
+        }
+      }
+
+      admit(time);
+      while (queue.length > 0 || i < n) {
+        if (queue.length === 0) {
+          const nxt = order[i].arrival;
+          addSegment(gantt, "Idle", time, nxt);
+          time = nxt;
+          admit(time);
+          continue;
+        }
+        const p = queue.shift();
+        if (!(p.pid in firstRun)) firstRun[p.pid] = time;
+        const run = Math.min(quantum, rem[p.pid]);
+        addSegment(gantt, p.pid, time, time + run);
+        time += run;
+        rem[p.pid] -= run;
+        admit(time);
+        if (rem[p.pid] > 0) {
+          queue.push(p);
+        } else {
+          completion[p.pid] = time;
+        }
+      }
+      return buildCpuResult(`Round Robin (q=${fmt(quantum)})`, procs, gantt, completion, firstRun);
+    }
+
+    const CPU_ALGORITHMS = {
+      "FCFS": (procs) => fcfs(procs),
+      "SJF (Non-Preemptive)": (procs) => sjfNonPreemptive(procs),
+      "SJF (Preemptive / SRTF)": (procs) => sjfPreemptive(procs),
+      "Round Robin": (procs, q) => roundRobin(procs, q)
+    };
+
+    function allocateMemory(blockSizes, processSizes, strategy) {
+      const blocks = [];
+      let addr = 0;
+      blockSizes.forEach((s, i) => {
+        blocks.push({
+          number: i + 1,
+          start: addr,
+          size: s,
+          used: 0,
+          allocations: [],
+          get hole() {
+            return this.size - this.used;
+          }
+        });
+        addr += s;
+      });
+
+      function choose(size) {
+        const candidates = blocks.filter((b) => b.hole >= size);
+        if (candidates.length === 0) return null;
+        if (strategy === "First Fit") return candidates[0];
+        if (strategy === "Best Fit") {
+          return [...candidates].sort((a, b) => (a.hole - b.hole) || (a.start - b.start))[0];
+        }
+        if (strategy === "Worst Fit") {
+          return [...candidates].sort((a, b) => (b.hole - a.hole) || (a.start - b.start))[0];
+        }
+        throw new Error(`Unknown strategy: ${strategy}`);
+      }
+
+      const rows = processSizes.map((psize, i) => {
+        const name = `P${i + 1}`;
+        const b = choose(psize);
+        if (!b) {
+          return {
+            process: name,
+            size: psize,
+            block: null,
+            block_size: null,
+            address: null,
+            hole_before: null,
+            hole_after: null
+          };
+        }
+        const before = b.hole;
+        const a = b.start + b.used;
+        b.allocations.push({ name, addr: a, size: psize });
+        b.used += psize;
+        return {
+          process: name,
+          size: psize,
+          block: b.number,
+          block_size: b.size,
+          address: [a, a + psize - 1],
+          hole_before: before,
+          hole_after: b.hole
+        };
+      });
+
+      const allocated = rows.filter((r) => r.block !== null);
+      const waiting = rows.filter((r) => r.block === null);
+      const totalMem = blockSizes.reduce((a, b) => a + b, 0);
+      const used = allocated.reduce((a, r) => a + r.size, 0);
+      const free = totalMem - used;
+      const largestHole = blocks.reduce((m, b) => Math.max(m, b.hole), 0);
+      const extFrag = waiting.length > 0 && waiting.some((r) => r.size <= free) ? free : 0;
+
+      return {
+        name: strategy,
+        blocks,
+        rows,
+        total: totalMem,
+        used,
+        free,
+        allocated_count: allocated.length,
+        waiting_count: waiting.length,
+        largest_hole: largestHole,
+        utilization: totalMem ? (100.0 * used) / totalMem : 0.0,
+        external_fragmentation: extFrag
+      };
+    }
+
+    const MEMORY_STRATEGIES = ["First Fit", "Best Fit", "Worst Fit"];
+
+    function buildPageResult(name, steps, nRefs) {
+      const faults = steps.filter((s) => s.fault).length;
+      const hits = nRefs - faults;
+      return {
+        name,
+        steps,
+        faults,
+        hits,
+        hit_ratio: nRefs ? hits / nRefs : 0.0,
+        miss_ratio: nRefs ? faults / nRefs : 0.0
+      };
+    }
+
+    function fifo(refs, nFrames) {
+      const frames = Array(nFrames).fill(null);
+      let pointer = 0;
+      const steps = refs.map((page) => {
+        let victim = null, slot = null, fault = false;
+        if (!frames.includes(page)) {
+          fault = true;
+          slot = pointer;
+          victim = frames[pointer];
+          frames[pointer] = page;
+          pointer = (pointer + 1) % nFrames;
+        }
+        return { page, frames: [...frames], fault, victim, slot };
+      });
+      return buildPageResult("FIFO", steps, refs.length);
+    }
+
+    function optimal(refs, nFrames) {
+      const frames = Array(nFrames).fill(null);
+      const steps = refs.map((page, i) => {
+        let victim = null, slot = null, fault = false;
+        if (!frames.includes(page)) {
+          fault = true;
+          if (frames.includes(null)) {
+            slot = frames.indexOf(null);
+          } else {
+            const future = refs.slice(i + 1);
+            const nextUse = (p) => {
+              const idx = future.indexOf(p);
+              return idx === -1 ? Infinity : idx;
+            };
+            let bestSlot = 0;
+            for (let k = 1; k < nFrames; k++) {
+              const uK = nextUse(frames[k]);
+              const uBest = nextUse(frames[bestSlot]);
+              if (uK > uBest || (uK === uBest && k < bestSlot)) {
+                bestSlot = k;
+              }
+            }
+            slot = bestSlot;
+            victim = frames[slot];
+          }
+          frames[slot] = page;
+        }
+        return { page, frames: [...frames], fault, victim, slot };
+      });
+      return buildPageResult("Optimal", steps, refs.length);
+    }
+
+    function lru(refs, nFrames) {
+      const frames = Array(nFrames).fill(null);
+      const lastUsed = {};
+      const steps = refs.map((page, t) => {
+        let victim = null, slot = null, fault = false;
+        if (!frames.includes(page)) {
+          fault = true;
+          if (frames.includes(null)) {
+            slot = frames.indexOf(null);
+          } else {
+            let lruSlot = 0;
+            for (let k = 1; k < nFrames; k++) {
+              if ((lastUsed[frames[k]] ?? -1) < (lastUsed[frames[lruSlot]] ?? -1)) {
+                lruSlot = k;
+              }
+            }
+            slot = lruSlot;
+            victim = frames[slot];
+          }
+          frames[slot] = page;
+        }
+        lastUsed[page] = t;
+        return { page, frames: [...frames], fault, victim, slot };
+      });
+      return buildPageResult("LRU", steps, refs.length);
+    }
+
+    function runAllPageAlgorithms(refs, nFrames) {
+      return [fifo(refs, nFrames), optimal(refs, nFrames), lru(refs, nFrames)];
+    }
+
+    function renderGanttSvg(gantt, height = 104) {
+      const end = gantt && gantt.length ? gantt[gantt.length - 1][2] : 1;
+      const unit = Math.max(20, Math.min(54, 780 / Math.max(end, 1)));
+      const x0 = 20;
+      const y0 = 22;
+      const boxH = height - 62;
+      const totalWidth = Math.max(660, x0 + end * unit + 32);
+
+      let rectsAndLabels = "";
+      (gantt || []).forEach(([label, s, e]) => {
+        const xa = x0 + s * unit;
+        const xb = x0 + e * unit;
+        const w = Math.max(2, xb - xa);
+        if (label === "Idle") {
+          rectsAndLabels += `
+            <rect x="${xa}" y="${y0}" width="${w}" height="${boxH}" fill="#e9edf3" stroke="#8a94a6" stroke-dasharray="4 2" rx="4" />
+            <text x="${(xa + xb) / 2}" y="${y0 + boxH / 2 + 4}" text-anchor="middle" font-size="11" fill="#5b6676" font-weight="600">Idle</text>
+          `;
+        } else {
+          const fill = colorFor(label);
+          rectsAndLabels += `
+            <rect x="${xa}" y="${y0}" width="${w}" height="${boxH}" fill="${fill}" stroke="#ffffff" stroke-width="2" rx="4" />
+            <text x="${(xa + xb) / 2}" y="${y0 + boxH / 2 + 4}" text-anchor="middle" font-size="12" fill="#ffffff" font-weight="700">${label}</text>
+          `;
+        }
+      });
+
+      const ticks = [];
+      (gantt || []).forEach(([, s]) => ticks.push({ x: x0 + s * unit, t: s }));
+      if (gantt && gantt.length) ticks.push({ x: x0 + end * unit, t: end });
+
+      const gap = 26;
+      const lastX = { 0: -999, 1: -999 };
+      let ticksSvg = "";
+      ticks.forEach(({ x, t }) => {
+        let row = x - lastX[0] >= gap ? 0 : 1;
+        if (row === 1 && x - lastX[1] < gap) row = 0;
+        lastX[row] = x;
+        const ty = y0 + boxH + 15 + row * 13;
+        ticksSvg += `<text x="${x}" y="${ty}" text-anchor="middle" font-size="11" fill="#1d2430" font-weight="500">${t}</text>`;
+      });
+
+      return `
+        <div class="w-full overflow-x-auto custom-scroll pb-1">
+          <svg width="${totalWidth}" height="${height}" viewBox="0 0 ${totalWidth} ${height}" class="block select-none">
+            <text x="${x0}" y="12" font-size="10" fill="#5b6676" font-weight="600">time -&gt;</text>
+            ${rectsAndLabels}
+            ${ticksSvg}
+          </svg>
+        </div>
+      `;
+    }
+
+    function renderMemoryMapSvg(res) {
+      const width = 880;
+      const height = 146;
+      const x0 = 36;
+      const y0 = 30;
+      const h = 56;
+      const total = Math.max(res.total, 1);
+      const scale = (width - 2 * x0) / total;
+
+      let blocksSvg = "";
+      res.blocks.forEach((b) => {
+        const bx = x0 + b.start * scale;
+        const bw = Math.max(4, b.size * scale);
+
+        blocksSvg += `<rect x="${bx}" y="${y0}" width="${bw}" height="${h}" fill="#e9edf3" stroke="#7c8798" stroke-width="1" />`;
+
+        b.allocations.forEach((alloc) => {
+          const ax = x0 + alloc.addr * scale;
+          const aw = Math.max(2, alloc.size * scale);
+          const col = colorFor(alloc.name);
+          blocksSvg += `<rect x="${ax}" y="${y0}" width="${aw}" height="${h}" fill="${col}" stroke="#ffffff" stroke-width="1" />`;
+          if (aw > 26) {
+            blocksSvg += `
+              <text x="${ax + aw / 2}" y="${y0 + h / 2 - 3}" text-anchor="middle" font-size="11" font-weight="700" fill="#ffffff">${alloc.name}</text>
+              <text x="${ax + aw / 2}" y="${y0 + h / 2 + 12}" text-anchor="middle" font-size="10" fill="#ffffff">${alloc.size}</text>
+            `;
+          }
+        });
+
+        if (b.hole * scale > 26) {
+          const hx = x0 + (b.start + b.used) * scale;
+          const hw = b.hole * scale;
+          blocksSvg += `
+            <text x="${hx + hw / 2}" y="${y0 + h / 2 - 2}" text-anchor="middle" font-size="10" fill="#5b6676" font-weight="600">free</text>
+            <text x="${hx + hw / 2}" y="${y0 + h / 2 + 11}" text-anchor="middle" font-size="10" fill="#5b6676">${b.hole}</text>
+          `;
+        }
+
+        blocksSvg += `
+          <rect x="${bx}" y="${y0}" width="${bw}" height="${h}" fill="none" stroke="#1d2430" stroke-width="2" />
+          <text x="${bx + bw / 2}" y="${y0 - 9}" text-anchor="middle" font-size="11" font-weight="700" fill="#1d2430">Block ${b.number} (${b.size})</text>
+          <text x="${bx + 2}" y="${y0 + h + 14}" text-anchor="start" font-size="10" fill="#5b6676">${b.start}</text>
+        `;
+      });
+
+      blocksSvg += `<text x="${width - x0}" y="${y0 + h + 14}" text-anchor="end" font-size="10" fill="#5b6676">${res.total}</text>`;
+
+      const ly = y0 + h + 36;
+      blocksSvg += `
+        <rect x="${x0}" y="${ly - 8}" width="14" height="12" fill="#e9edf3" stroke="#7c8798" rx="2" />
+        <text x="${x0 + 20}" y="${ly + 2}" font-size="11" fill="#1d2430">free hole</text>
+        <rect x="${x0 + 96}" y="${ly - 8}" width="14" height="12" fill="${PALETTE[0]}" rx="2" />
+        <text x="${x0 + 116}" y="${ly + 2}" font-size="11" fill="#1d2430">allocated to a process</text>
+        <text x="${x0 + 275}" y="${ly + 2}" font-size="10" fill="#5b6676">(numbers under the bar are start addresses)</text>
+      `;
+
+      return `
+        <div class="w-full overflow-x-auto custom-scroll">
+          <svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" class="block select-none min-w-[640px]">
+            ${blocksSvg}
+          </svg>
+        </div>
+      `;
+    }
+
+    function renderBarChartSvg(labels, series, title, { width = 540, height = 220, fmtVal = fmt } = {}) {
+      const left = 52;
+      const right = 20;
+      const top = 36;
+      const bottom = 42;
+      const plotW = Math.max(120, width - left - right);
+      const plotH = Math.max(80, height - top - bottom);
+
+      const allVals = series.flatMap((s) => s.values);
+      const rawMax = Math.max(...allVals, 1);
+      const mag = Math.pow(10, Math.floor(Math.log10(rawMax / 4)));
+      const norm = (rawMax / 4) / mag;
+      let step = mag;
+      for (const m of [1, 2, 2.5, 5, 10]) {
+        if (norm <= m) {
+          step = m * mag;
+          break;
+        }
+      }
+      const vmax = step * 4;
+
+      let gridSvg = "";
+      for (let k = 0; k <= 4; k++) {
+        const y = top + plotH - (plotH * k) / 4;
+        gridSvg += `
+          <line x1="${left}" y1="${y}" x2="${width - right}" y2="${y}" stroke="#e6e9ef" stroke-width="1" />
+          <text x="${left - 7}" y="${y + 4}" text-anchor="end" font-size="10" fill="#5b6676">${fmt(vmax * k / 4)}</text>
+        `;
+      }
+
+      const groupW = plotW / Math.max(labels.length, 1);
+      const barW = Math.min(36, Math.max(12, (groupW - 18) / Math.max(series.length, 1)));
+
+      let barsSvg = "";
+      labels.forEach((lab, gi) => {
+        const gx = left + gi * groupW + (groupW - barW * series.length) / 2;
+        series.forEach((s, si) => {
+          const v = s.values[gi] ?? 0;
+          const h = Math.max(0, (plotH * v) / vmax);
+          const x0 = gx + si * barW;
+          const y0 = top + plotH - h;
+          barsSvg += `
+            <rect x="${x0 + 2}" y="${y0}" width="${Math.max(4, barW - 4)}" height="${h}" fill="${s.color}" rx="3" />
+            <text x="${x0 + barW / 2}" y="${y0 - 6}" text-anchor="middle" font-size="10" font-weight="700" fill="#1d2430">${fmtVal(v)}</text>
+          `;
+        });
+        barsSvg += `<text x="${left + gi * groupW + groupW / 2}" y="${top + plotH + 17}" text-anchor="middle" font-size="11" fill="#1d2430">${lab}</text>`;
+      });
+
+      let legendSvg = "";
+      let lx = width - right;
+      [...series].reverse().forEach((s) => {
+        const tw = s.name.length * 7.2 + 24;
+        lx -= tw;
+        legendSvg += `
+          <rect x="${lx}" y="8" width="11" height="11" fill="${s.color}" rx="2" />
+          <text x="${lx + 15}" y="17" font-size="11" fill="#1d2430">${s.name}</text>
+        `;
+      });
+
+      return `
+        <div class="w-full overflow-x-auto custom-scroll">
+          <svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" class="block min-w-[420px]">
+            <text x="${left}" y="16" font-size="12" font-weight="700" fill="#1d2430">${title}</text>
+            ${legendSvg}
+            ${gridSvg}
+            ${barsSvg}
+          </svg>
+        </div>
+      `;
+    }
+
+    function renderMainMenu() {
+      clearAllPlayTimers();
+      const root = document.getElementById("app-root");
+      root.innerHTML = `
+        <section class="flex-1 flex items-center justify-center px-4 py-10">
+          <div class="w-full max-w-xl">
+            <div class="text-center mb-6">
+              <h1 class="text-3xl font-extrabold text-[#1f3a5f]">OS Simulator</h1>
+              <p class="text-sm text-[#5b6676] mt-1">
+                Principles of Operating Systems Project - Fall 2026 (2710)
+              </p>
+            </div>
+
+            <div class="text-sm font-bold text-[#1d2430] mb-2">
+              Select an option from the menu:
+            </div>
+
+            <div class="space-y-3">
+              <button data-menu="cpu" type="button" class="w-full text-left px-5 py-4 rounded-xl border border-[#c9d1dd] bg-white hover:bg-[#e4ecfa] transition shadow-xs">
+                <div class="text-base sm:text-lg font-medium text-[#1d2430]">
+                  1. &nbsp; CPU Scheduling Algorithms
+                </div>
+                <div class="text-xs sm:text-sm text-[#5b6676] mt-0.5 pl-6">
+                  FCFS, SJF (non-preemptive &amp; preemptive), Round Robin
+                </div>
+              </button>
+
+              <button data-menu="mem" type="button" class="w-full text-left px-5 py-4 rounded-xl border border-[#c9d1dd] bg-white hover:bg-[#e4ecfa] transition shadow-xs">
+                <div class="text-base sm:text-lg font-medium text-[#1d2430]">
+                  2. &nbsp; Contiguous Memory Allocation
+                </div>
+                <div class="text-xs sm:text-sm text-[#5b6676] mt-0.5 pl-6">
+                  First Fit, Best Fit, Worst Fit
+                </div>
+              </button>
+
+              <button data-menu="page" type="button" class="w-full text-left px-5 py-4 rounded-xl border border-[#c9d1dd] bg-white hover:bg-[#e4ecfa] transition shadow-xs">
+                <div class="text-base sm:text-lg font-medium text-[#1d2430]">
+                  3. &nbsp; Page Replacement Algorithms
+                </div>
+                <div class="text-xs sm:text-sm text-[#5b6676] mt-0.5 pl-6">
+                  FIFO, Optimal, LRU
+                </div>
+              </button>
+
+              <button data-menu="exit" type="button" class="w-full text-left px-5 py-4 rounded-xl border border-[#e3bcbc] bg-[#fbeaea] hover:bg-[#f6d9d9] transition shadow-xs">
+                <div class="text-base sm:text-lg font-medium text-[#1d2430]">
+                  4. &nbsp; Exit
+                </div>
+                <div class="text-xs sm:text-sm text-[#5b6676] mt-0.5 pl-6">
+                  Close the simulator
+                </div>
+              </button>
+            </div>
+          </div>
+        </section>
+      `;
+
+      root.querySelectorAll("[data-menu]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const target = btn.getAttribute("data-menu");
+          if (target === "exit") {
+            openModal({
+              title: "Exit",
+              message: "Do you want to exit?",
+              buttons: [
+                { label: "No", primary: false },
+                {
+                  label: "Yes",
+                  primary: true,
+                  onClick: () => navigateTo("menu")
+                }
+              ]
+            });
+          } else {
+            navigateTo(target);
+          }
+        });
+      });
+    }
+
+    function renderSimulatorShell({ title, subtitle, inputFieldsHtml, extraControlsHtml = "", runBtnLabel = "Run Simulation" }) {
+      clearAllPlayTimers();
+      const root = document.getElementById("app-root");
+      root.innerHTML = `
+        <div class="max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-4 flex-1 flex flex-col">
+          <div class="mb-3">
+            <h1 class="text-lg sm:text-xl font-bold text-[#1d2430]">${title}</h1>
+            <p class="text-xs sm:text-sm text-[#5b6676] mt-0.5">${subtitle}</p>
+          </div>
+
+          <div class="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+            <aside class="lg:col-span-4 xl:col-span-3 bg-white rounded-xl border border-[#c9d1dd] p-4 space-y-2.5">
+              <div class="text-xs font-bold text-[#1f3a5f] border-b border-[#e6ebf2] pb-1.5">
+                Input
+              </div>
+
+              ${inputFieldsHtml}
+              ${extraControlsHtml}
+
+              <div class="pt-2 space-y-2">
+                <button id="sim-run-btn" type="button" class="w-full py-2 px-4 rounded-lg bg-[#2e6fd8] hover:bg-[#1f57b3] text-white font-bold text-sm transition">
+                  ${runBtnLabel}
+                </button>
+                <button id="sim-sample-btn" type="button" class="w-full py-2 px-4 rounded-lg bg-[#e8ecf3] hover:bg-[#dce2ed] text-[#1d2430] font-medium text-sm transition">
+                  Load Sample Data
+                </button>
+                <div class="grid grid-cols-2 gap-2">
+                  <button id="sim-clear-btn" type="button" class="py-1.5 px-3 rounded-lg bg-[#e8ecf3] hover:bg-[#dce2ed] text-[#1d2430] font-medium text-sm transition">
+                    Clear
+                  </button>
+                  <button id="sim-menu-btn" type="button" class="py-1.5 px-3 rounded-lg bg-[#e8ecf3] hover:bg-[#dce2ed] text-[#1d2430] font-medium text-sm transition">
+                    Main Menu
+                  </button>
+                </div>
+              </div>
+
+              <p class="text-[11px] italic text-[#5b6676] pt-1">
+                Results update automatically while you type.
+              </p>
+              <div id="sim-status" class="text-xs text-[#d64545] min-h-[18px] leading-snug"></div>
+            </aside>
+
+            <section id="sim-results" class="lg:col-span-8 xl:col-span-9 space-y-4"></section>
+          </div>
+        </div>
+      `;
+
+      document.getElementById("sim-menu-btn").addEventListener("click", () => navigateTo("menu"));
+    }
+
+    function scheduleLiveUpdate(fn) {
+      if (state.liveTimer) clearTimeout(state.liveTimer);
+      state.liveTimer = setTimeout(() => fn(true), 250);
+    }
+
+    function showSimError(msg, live = false) {
+      const statusEl = document.getElementById("sim-status");
+      if (statusEl) statusEl.textContent = msg;
+      if (!live) {
+        openModal({
+          title: "Invalid input",
+          message: msg,
+          buttons: [{ label: "OK", primary: true }]
+        });
+      }
+    }
+
+    function clearSimError() {
+      const statusEl = document.getElementById("sim-status");
+      if (statusEl) statusEl.textContent = "";
+    }
+
+    function renderCPUScreen() {
+      const ALL = "All 4 Algorithms (4 Gantt charts)";
+      const CHOICES = [ALL, "FCFS", "SJF (Non-Preemptive)", "SJF (Preemptive / SRTF)", "Round Robin"];
+      const ALGOS = CHOICES.slice(1);
+
+      renderSimulatorShell({
+        title: "1. CPU Scheduling Algorithms",
+        subtitle: "FCFS | SJF (Non-Preemptive) | SJF (Preemptive / SRTF) | Round Robin",
+        inputFieldsHtml: `
+          <div>
+            <label class="block text-xs font-bold text-[#1d2430] mb-1">Number of processes</label>
+            <input id="cpu-n" type="text" class="w-full px-2.5 py-1.5 text-sm rounded-lg border border-[#c9d1dd] focus:border-[#2e6fd8] focus:outline-none" />
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-[#1d2430] mb-1">Process names (optional)</label>
+            <input id="cpu-names" type="text" class="w-full px-2.5 py-1.5 text-sm rounded-lg border border-[#c9d1dd] focus:border-[#2e6fd8] focus:outline-none" />
+            <p class="text-[11px] text-[#5b6676] mt-0.5">Empty = P1, P2, P3 ...</p>
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-[#1d2430] mb-1">Arrival times</label>
+            <input id="cpu-at" type="text" class="w-full px-2.5 py-1.5 text-sm rounded-lg border border-[#c9d1dd] focus:border-[#2e6fd8] focus:outline-none" />
+            <p class="text-[11px] text-[#5b6676] mt-0.5">Not given = 0</p>
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-[#1d2430] mb-1">Burst times</label>
+            <input id="cpu-bt" type="text" class="w-full px-2.5 py-1.5 text-sm rounded-lg border border-[#c9d1dd] focus:border-[#2e6fd8] focus:outline-none" />
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-[#1d2430] mb-1">Time quantum (Round Robin)</label>
+            <input id="cpu-q" type="text" class="w-full px-2.5 py-1.5 text-sm rounded-lg border border-[#c9d1dd] focus:border-[#2e6fd8] focus:outline-none" />
+          </div>
+        `,
+        extraControlsHtml: `
+          <div>
+            <label class="block text-xs font-bold text-[#1d2430] mb-1">Algorithm</label>
+            <select id="cpu-algo" class="w-full px-2.5 py-1.5 text-sm rounded-lg border border-[#c9d1dd] bg-white focus:border-[#2e6fd8] focus:outline-none">
+              ${CHOICES.map((c) => `<option value="${c}">${c}</option>`).join("")}
+            </select>
+          </div>
+        `
+      });
+
+      const eN = document.getElementById("cpu-n");
+      const eNames = document.getElementById("cpu-names");
+      const eAt = document.getElementById("cpu-at");
+      const eBt = document.getElementById("cpu-bt");
+      const eQ = document.getElementById("cpu-q");
+      const selAlgo = document.getElementById("cpu-algo");
+      const resultsEl = document.getElementById("sim-results");
+
+      function readInput() {
+        const nTxt = eN.value.trim();
+        if (!/^\d+$/.test(nTxt) || parseInt(nTxt, 10) <= 0) {
+          throw new Error("Number of processes must be a whole number greater than 0.");
+        }
+        const n = parseInt(nTxt, 10);
+        const names = eNames.value.trim() ? eNames.value.trim().split(/[,\s]+/).filter(Boolean) : [];
+        if (names.length > 0 && names.length !== n) {
+          throw new Error(`You entered ${n} process(es) but ${names.length} name(s).`);
+        }
+        if (new Set(names).size !== names.length) {
+          throw new Error("Process names must be different from each other.");
+        }
+        const bursts = parseInts(eBt.value, "Burst times", { positive: true });
+        if (bursts.length !== n) {
+          throw new Error(`You entered ${n} process(es) but ${bursts.length} burst time(s).`);
+        }
+        const arrivals = parseInts(eAt.value, "Arrival times", { allowEmpty: true });
+        if (arrivals.length > n) {
+          throw new Error(`More arrival times (${arrivals.length}) than processes (${n}).`);
+        }
+        while (arrivals.length < n) arrivals.push(0);
+        return { names, arrivals, bursts };
+      }
+
+      function buildSingleResultCard(res) {
+        const short = res.name
+          .replace("SJF (Preemptive / SRTF)", "SJF Preemptive")
+          .replace("SJF (Non-Preemptive)", "SJF Non-Preemptive");
+
+        const tatSum = res.rows.reduce((a, r) => a + r.turnaround, 0);
+        const wtSum = res.rows.reduce((a, r) => a + r.waiting, 0);
+        const n = res.rows.length;
+
+        const tableRowsHtml = res.rows.map((r, idx) => `
+          <tr class="${idx % 2 === 1 ? "bg-[#f3f6fb]" : "bg-white"} border-b border-[#e6ebf2]">
+            <td class="py-1.5 px-3 text-center">${r.pid}</td>
+            <td class="py-1.5 px-3 text-center">${r.arrival}</td>
+            <td class="py-1.5 px-3 text-center">${r.burst}</td>
+            <td class="py-1.5 px-3 text-center">${r.completion}</td>
+            <td class="py-1.5 px-3 text-center">${r.turnaround}</td>
+            <td class="py-1.5 px-3 text-center">${r.waiting}</td>
+          </tr>
+        `).join("");
+
+        return `
+          <div class="bg-white rounded-xl border border-[#d5dce8] p-4 space-y-3">
+            <h3 class="text-base font-bold text-[#1f3a5f]">${short}</h3>
+
+            <div>
+              <h4 class="text-sm font-bold text-[#1d2430] mb-1">${res.name} - Gantt Chart</h4>
+              ${renderGanttSvg(res.gantt, 108)}
+            </div>
+
+            <div>
+              <h4 class="text-sm font-bold text-[#1d2430] mb-1.5">Process Table</h4>
+              <div class="overflow-x-auto custom-scroll border border-[#c9d1dd] rounded-lg">
+                <table class="w-full text-xs sm:text-sm border-collapse min-w-[540px]">
+                  <thead>
+                    <tr class="bg-[#dde5f1] text-[#1f3a5f] font-bold">
+                      <th class="py-2 px-3 text-center">Process</th>
+                      <th class="py-2 px-3 text-center">Arrival Time</th>
+                      <th class="py-2 px-3 text-center">Burst Time</th>
+                      <th class="py-2 px-3 text-center">Finish Time</th>
+                      <th class="py-2 px-3 text-center">Turnaround Time</th>
+                      <th class="py-2 px-3 text-center">Waiting Time</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${tableRowsHtml}
+                    <tr class="bg-[#e3ecfa] font-bold text-[#1d2430]">
+                      <td class="py-2 px-3 text-center">Average</td>
+                      <td class="py-2 px-3 text-center"></td>
+                      <td class="py-2 px-3 text-center"></td>
+                      <td class="py-2 px-3 text-center"></td>
+                      <td class="py-2 px-3 text-center">${fmt(tatSum)} / ${n} = ${fmt(res.avg_tat)}</td>
+                      <td class="py-2 px-3 text-center">${fmt(wtSum)} / ${n} = ${fmt(res.avg_wt)}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="rounded-lg bg-[#eef3fb] px-3.5 py-2.5 space-y-1">
+              <div class="text-sm font-bold text-[#1f3a5f]">
+                Average Waiting Time = ${fmt(res.avg_wt)}
+              </div>
+              <div class="text-sm font-bold text-[#1f3a5f]">
+                Average Turnaround Time = ${fmt(res.avg_tat)}
+              </div>
+              <div class="text-xs text-[#5b6676] pt-0.5">
+                Turnaround Time = Finish Time - Arrival Time &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; Waiting Time = Turnaround Time - Burst Time
+              </div>
+            </div>
+          </div>
+        `;
+      }
+
+      function buildComparisonCard(results) {
+        const best = [...results].sort((a, b) => a.avg_wt - b.avg_wt)[0];
+        const compRows = results.map((r, idx) => `
+          <tr class="${idx % 2 === 1 ? "bg-[#f3f6fb]" : "bg-white"} border-b border-[#e6ebf2]">
+            <td class="py-1.5 px-3 text-center">${r.name}</td>
+            <td class="py-1.5 px-3 text-center">${fmt(r.avg_wt)}</td>
+            <td class="py-1.5 px-3 text-center">${fmt(r.avg_tat)}</td>
+          </tr>
+        `).join("");
+
+        const chartSvg = renderBarChartSvg(
+          ["FCFS", "SJF NP", "SJF P", "RR"],
+          [
+            { name: "Avg WT", values: results.map((r) => r.avg_wt), color: "#4e79a7" },
+            { name: "Avg TAT", values: results.map((r) => r.avg_tat), color: "#f28e2b" }
+          ],
+          "Average times (lower is better)",
+          { width: 640, height: 245 }
+        );
+
+        return `
+          <div class="bg-white rounded-xl border border-[#d5dce8] p-4 space-y-3">
+            <h3 class="text-base font-bold text-[#1f3a5f]">Comparison</h3>
+            <p class="text-sm font-bold text-[#1d2430]">Comparison of all CPU scheduling algorithms</p>
+
+            <div class="overflow-x-auto custom-scroll border border-[#c9d1dd] rounded-lg">
+              <table class="w-full text-xs sm:text-sm border-collapse min-w-[460px]">
+                <thead>
+                  <tr class="bg-[#dde5f1] text-[#1f3a5f] font-bold">
+                    <th class="py-2 px-3 text-center">Algorithm</th>
+                    <th class="py-2 px-3 text-center">Average Waiting Time</th>
+                    <th class="py-2 px-3 text-center">Average Turnaround Time</th>
+                  </tr>
+                </thead>
+                <tbody>${compRows}</tbody>
+              </table>
+            </div>
+
+            <div class="text-sm font-bold text-[#2f9e5b]">
+              Lowest average waiting time: ${best.name} (${fmt(best.avg_wt)})
+            </div>
+
+            <div>${chartSvg}</div>
+          </div>
+        `;
+      }
+
+      function runSim(live = false) {
+        try {
+          const { names, arrivals, bursts } = readInput();
+          const choice = selAlgo.value;
+          let q = null;
+          if (choice === "Round Robin" || choice === ALL) {
+            q = parseInts(eQ.value, "Time quantum", { positive: true })[0];
+          }
+          clearSimError();
+          const procs = makeProcesses(arrivals, bursts, names);
+
+          if (choice === ALL) {
+            const results = ALGOS.map((k) => CPU_ALGORITHMS[k](procs, q));
+            const allGanttItems = results.map((r) => `
+              <div>
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <span class="text-sm font-bold text-[#1d2430]">${r.name}</span>
+                  <span class="text-xs sm:text-sm font-bold text-[#2e6fd8]">
+                    Avg WT = ${fmt(r.avg_wt)} &nbsp;&nbsp;&nbsp;&nbsp; Avg TAT = ${fmt(r.avg_tat)}
+                  </span>
+                </div>
+                ${renderGanttSvg(r.gantt, 96)}
+              </div>
+            `).join("");
+
+            resultsEl.innerHTML = `
+              <div class="bg-white rounded-xl border border-[#d5dce8] p-4 space-y-2">
+                <h3 class="text-base font-bold text-[#1f3a5f]">All 4 Gantt Charts</h3>
+                <div class="space-y-2">${allGanttItems}</div>
+              </div>
+              ${results.map(buildSingleResultCard).join("")}
+              ${buildComparisonCard(results)}
+            `;
+          } else {
+            resultsEl.innerHTML = buildSingleResultCard(CPU_ALGORITHMS[choice](procs, q));
+          }
+        } catch (err) {
+          showSimError(err.message || String(err), live);
+        }
+      }
+
+      function loadSample() {
+        eN.value = "5";
+        eNames.value = "P2 P3 P4 P1 P5";
+        eAt.value = "0 3 5 10 12";
+        eBt.value = "12 8 4 10 6";
+        eQ.value = "5";
+        runSim(true);
+      }
+
+      function clearInputs() {
+        [eN, eNames, eAt, eBt, eQ].forEach((el) => { el.value = ""; });
+        resultsEl.innerHTML = "";
+        clearSimError();
+      }
+
+      [eN, eNames, eAt, eBt, eQ].forEach((el) => {
+        el.addEventListener("input", () => scheduleLiveUpdate(runSim));
+      });
+      selAlgo.addEventListener("change", () => runSim(true));
+      document.getElementById("sim-run-btn").addEventListener("click", () => runSim(false));
+      document.getElementById("sim-sample-btn").addEventListener("click", loadSample);
+      document.getElementById("sim-clear-btn").addEventListener("click", clearInputs);
+
+      loadSample();
+    }
+
+    function renderMemoryScreen() {
+      const ALL_THREE = "All Three (compare)";
+      const CHOICES = [...MEMORY_STRATEGIES, ALL_THREE];
+
+      renderSimulatorShell({
+        title: "2. Contiguous Memory Allocation",
+        subtitle: "First Fit | Best Fit | Worst Fit       -   each process gets one contiguous segment of a free hole",
+        inputFieldsHtml: `
+          <div>
+            <label class="block text-xs font-bold text-[#1d2430] mb-1">Memory block (hole) sizes</label>
+            <input id="mem-blocks" type="text" class="w-full px-2.5 py-1.5 text-sm rounded-lg border border-[#c9d1dd] focus:border-[#2e6fd8] focus:outline-none" />
+            <p class="text-[11px] text-[#5b6676] mt-0.5">e.g. 100 500 200 300 600 (KB)</p>
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-[#1d2430] mb-1">Process sizes</label>
+            <input id="mem-procs" type="text" class="w-full px-2.5 py-1.5 text-sm rounded-lg border border-[#c9d1dd] focus:border-[#2e6fd8] focus:outline-none" />
+            <p class="text-[11px] text-[#5b6676] mt-0.5">In the order the processes request memory.</p>
+          </div>
+        `,
+        extraControlsHtml: `
+          <div>
+            <label class="block text-xs font-bold text-[#1d2430] mb-1">Technique</label>
+            <select id="mem-tech" class="w-full px-2.5 py-1.5 text-sm rounded-lg border border-[#c9d1dd] bg-white focus:border-[#2e6fd8] focus:outline-none">
+              ${CHOICES.map((c) => `<option value="${c}" ${c === ALL_THREE ? "selected" : ""}>${c}</option>`).join("")}
+            </select>
+          </div>
+        `
+      });
+
+      const eBlocks = document.getElementById("mem-blocks");
+      const eProcs = document.getElementById("mem-procs");
+      const selTech = document.getElementById("mem-tech");
+      const resultsEl = document.getElementById("sim-results");
+
+      function buildSingleMemCard(res) {
+        const rowsHtml = res.rows.map((r, idx) => {
+          const isWait = r.block === null;
+          return `
+            <tr class="${idx % 2 === 1 ? "bg-[#f3f6fb]" : "bg-white"} border-b border-[#e6ebf2] ${isWait ? "text-[#d64545]" : ""}">
+              <td class="py-1.5 px-3 text-center">${r.process}</td>
+              <td class="py-1.5 px-3 text-center">${r.size}</td>
+              <td class="py-1.5 px-3 text-center">${isWait ? "Not Allocated" : r.block}</td>
+              <td class="py-1.5 px-3 text-center">${isWait ? "-" : r.block_size}</td>
+              <td class="py-1.5 px-3 text-center">${isWait ? "-" : r.hole_before}</td>
+              <td class="py-1.5 px-3 text-center">${isWait ? "must wait" : `${r.address[0]} - ${r.address[1]}`}</td>
+              <td class="py-1.5 px-3 text-center">${isWait ? "-" : r.hole_after}</td>
+            </tr>
+          `;
+        }).join("");
+
+        const holesSummary = res.blocks.map((b) => `Block ${b.number}: ${b.hole}`).join("&nbsp;&nbsp;&nbsp;");
+        const waitingNames = res.rows.filter((r) => r.block === null).map((r) => `${r.process} (${r.size})`).join(", ");
+
+        return `
+          <div class="bg-white rounded-xl border border-[#d5dce8] p-4 space-y-3">
+            <h3 class="text-base font-bold text-[#1f3a5f]">${res.name}</h3>
+
+            <div>
+              <h4 class="text-sm font-bold text-[#1d2430] mb-1">${res.name} - Memory Map</h4>
+              ${renderMemoryMapSvg(res)}
+            </div>
+
+            <div>
+              <h4 class="text-sm font-bold text-[#1d2430] mb-1.5">Allocation Table</h4>
+              <div class="overflow-x-auto custom-scroll border border-[#c9d1dd] rounded-lg">
+                <table class="w-full text-xs sm:text-sm border-collapse min-w-[620px]">
+                  <thead>
+                    <tr class="bg-[#dde5f1] text-[#1f3a5f] font-bold">
+                      <th class="py-2 px-3 text-center">Process</th>
+                      <th class="py-2 px-3 text-center">Process Size</th>
+                      <th class="py-2 px-3 text-center">Block No.</th>
+                      <th class="py-2 px-3 text-center">Block Size</th>
+                      <th class="py-2 px-3 text-center">Hole Before</th>
+                      <th class="py-2 px-3 text-center">Address Range</th>
+                      <th class="py-2 px-3 text-center">Hole Left</th>
+                    </tr>
+                  </thead>
+                  <tbody>${rowsHtml}</tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="text-xs sm:text-sm text-[#1d2430]">
+              <div class="font-bold">Free holes after allocation</div>
+              <div class="mt-0.5">${holesSummary}</div>
+            </div>
+
+            <div class="rounded-lg bg-[#eef3fb] px-3.5 py-2.5 space-y-1">
+              <div class="text-xs sm:text-sm font-bold text-[#1f3a5f] flex flex-wrap gap-x-5 gap-y-1">
+                <span>Allocated: ${res.allocated_count} of ${res.rows.length} processes</span>
+                <span>Memory used: ${res.used} / ${res.total} (${res.utilization.toFixed(1)}%)</span>
+                <span>Total free: ${res.free}</span>
+                <span>Largest hole: ${res.largest_hole}</span>
+              </div>
+              ${res.waiting_count > 0 ? `
+                <div class="text-xs sm:text-sm text-[#d64545]">
+                  Must wait (no hole big enough): ${waitingNames}
+                  ${res.external_fragmentation > 0
+                    ? ` &nbsp;&nbsp;-&gt; External fragmentation: ${res.external_fragmentation} units are free in total but not contiguous.`
+                    : ""}
+                </div>
+              ` : ""}
+            </div>
+          </div>
+        `;
+      }
+
+      function buildMemComparisonCard(results) {
+        const compRows = results.map((r, idx) => `
+          <tr class="${idx % 2 === 1 ? "bg-[#f3f6fb]" : "bg-white"} border-b border-[#e6ebf2]">
+            <td class="py-1.5 px-3 text-center">${r.name}</td>
+            <td class="py-1.5 px-3 text-center">${r.allocated_count}</td>
+            <td class="py-1.5 px-3 text-center">${r.waiting_count}</td>
+            <td class="py-1.5 px-3 text-center">${r.used}</td>
+            <td class="py-1.5 px-3 text-center">${r.free}</td>
+            <td class="py-1.5 px-3 text-center">${r.utilization.toFixed(1)}%</td>
+            <td class="py-1.5 px-3 text-center">${r.largest_hole}</td>
+          </tr>
+        `).join("");
+
+        const chosenRows = results[0].rows.map((r0, i) => {
+          const cols = results.map((r) => {
+            const b = r.rows[i].block;
+            return `<td class="py-1.5 px-3 text-center">${b ? `Block ${b}` : "Not allocated"}</td>`;
+          }).join("");
+          return `
+            <tr class="${i % 2 === 1 ? "bg-[#f3f6fb]" : "bg-white"} border-b border-[#e6ebf2]">
+              <td class="py-1.5 px-3 text-center">${r0.process} (${r0.size})</td>
+              ${cols}
+            </tr>
+          `;
+        }).join("");
+
+        const best = [...results].sort((a, b) => (b.allocated_count - a.allocated_count) || (b.utilization - a.utilization))[0];
+        const utilChart = renderBarChartSvg(
+          results.map((r) => r.name),
+          [{ name: "Utilization %", values: results.map((r) => r.utilization), color: "#4e79a7" }],
+          "Memory utilization (%) - higher is better",
+          { width: 520, height: 210, fmtVal: (v) => v.toFixed(1) }
+        );
+
+        return `
+          <div class="bg-white rounded-xl border border-[#d5dce8] p-4 space-y-3">
+            <h3 class="text-base font-bold text-[#1f3a5f]">Comparison</h3>
+            <p class="text-sm font-bold text-[#1d2430]">Comparison of First Fit, Best Fit and Worst Fit</p>
+
+            <div class="overflow-x-auto custom-scroll border border-[#c9d1dd] rounded-lg">
+              <table class="w-full text-xs sm:text-sm border-collapse min-w-[640px]">
+                <thead>
+                  <tr class="bg-[#dde5f1] text-[#1f3a5f] font-bold">
+                    <th class="py-2 px-3 text-center">Technique</th>
+                    <th class="py-2 px-3 text-center">Allocated</th>
+                    <th class="py-2 px-3 text-center">Waiting</th>
+                    <th class="py-2 px-3 text-center">Memory Used</th>
+                    <th class="py-2 px-3 text-center">Free Memory</th>
+                    <th class="py-2 px-3 text-center">Utilization</th>
+                    <th class="py-2 px-3 text-center">Largest Hole</th>
+                  </tr>
+                </thead>
+                <tbody>${compRows}</tbody>
+              </table>
+            </div>
+
+            <div>
+              <p class="text-xs sm:text-sm font-bold text-[#1d2430] mb-1.5">Block chosen for each process</p>
+              <div class="overflow-x-auto custom-scroll border border-[#c9d1dd] rounded-lg">
+                <table class="w-full text-xs sm:text-sm border-collapse min-w-[480px]">
+                  <thead>
+                    <tr class="bg-[#dde5f1] text-[#1f3a5f] font-bold">
+                      <th class="py-2 px-3 text-center">Process</th>
+                      ${results.map((r) => `<th class="py-2 px-3 text-center">${r.name}</th>`).join("")}
+                    </tr>
+                  </thead>
+                  <tbody>${chosenRows}</tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="text-sm font-bold text-[#2f9e5b]">
+              Best result for this input: ${best.name} (${best.allocated_count} of ${best.rows.length} processes allocated, ${best.utilization.toFixed(1)}% memory used)
+            </div>
+
+            <div>${utilChart}</div>
+          </div>
+        `;
+      }
+
+      function runSim(live = false) {
+        try {
+          const blocks = parseInts(eBlocks.value, "Block sizes", { positive: true });
+          const procs = parseInts(eProcs.value, "Process sizes", { positive: true });
+          clearSimError();
+          const choice = selTech.value;
+          const names = choice.startsWith("All") ? MEMORY_STRATEGIES : [choice];
+          const results = names.map((s) => allocateMemory(blocks, procs, s));
+
+          resultsEl.innerHTML =
+            results.map(buildSingleMemCard).join("") +
+            (results.length > 1 ? buildMemComparisonCard(results) : "");
+        } catch (err) {
+          showSimError(err.message || String(err), live);
+        }
+      }
+
+      function loadSample() {
+        eBlocks.value = "100 500 200 300 600";
+        eProcs.value = "212 417 112 426";
+        runSim(true);
+      }
+
+      function clearInputs() {
+        eBlocks.value = "";
+        eProcs.value = "";
+        resultsEl.innerHTML = "";
+        clearSimError();
+      }
+
+      [eBlocks, eProcs].forEach((el) => {
+        el.addEventListener("input", () => scheduleLiveUpdate(runSim));
+      });
+      selTech.addEventListener("change", () => runSim(true));
+      document.getElementById("sim-run-btn").addEventListener("click", () => runSim(false));
+      document.getElementById("sim-sample-btn").addEventListener("click", loadSample);
+      document.getElementById("sim-clear-btn").addEventListener("click", clearInputs);
+
+      loadSample();
+    }
+
+    function renderPageScreen() {
+      renderSimulatorShell({
+        title: "3. Page Replacement Algorithms",
+        subtitle: "FIFO | Optimal | LRU        -  all three run on the same input and are shown at once",
+        runBtnLabel: "Run All Three Algorithms",
+        inputFieldsHtml: `
+          <div>
+            <label class="block text-xs font-bold text-[#1d2430] mb-1">Number of frames</label>
+            <input id="page-frames" type="text" class="w-full px-2.5 py-1.5 text-sm rounded-lg border border-[#c9d1dd] focus:border-[#2e6fd8] focus:outline-none" />
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-[#1d2430] mb-1">Reference string</label>
+            <input id="page-refs" type="text" class="w-full px-2.5 py-1.5 text-sm rounded-lg border border-[#c9d1dd] focus:border-[#2e6fd8] focus:outline-none" />
+            <p class="text-[11px] text-[#5b6676] mt-0.5">Page numbers separated by spaces or commas.</p>
+          </div>
+        `
+      });
+
+      const eFrames = document.getElementById("page-frames");
+      const eRefs = document.getElementById("page-refs");
+      const resultsEl = document.getElementById("sim-results");
+
+      function explainStep(res, refs, i) {
+        const s = res.steps[i];
+        const page = s.page;
+        const hits = res.steps.slice(0, i + 1).filter((t) => !t.fault).length;
+        const miss = i + 1 - hits;
+        const head = `Step ${i + 1}: page ${page} is referenced -> `;
+        let body = "";
+
+        if (!s.fault) {
+          body = `HIT. Page ${page} is already in Frame ${s.frames.indexOf(page) + 1}, so nothing is swapped.`;
+        } else if (s.victim === null || s.victim === undefined) {
+          body = `MISS (page fault). Frame ${s.slot + 1} is empty, so page ${page} is swapped IN to Frame ${s.slot + 1}. Nothing is swapped out.`;
+        } else {
+          const v = s.victim;
+          let why = "";
+          if (res.name === "FIFO") {
+            why = "it has been in memory the longest (first in, first out)";
+          } else if (res.name === "LRU") {
+            let last = -1;
+            for (let k = i - 1; k >= 0; k--) {
+              if (refs[k] === v) {
+                last = k;
+                break;
+              }
+            }
+            why = `it is the least recently used page (last used at step ${last + 1})`;
+          } else {
+            const future = refs.slice(i + 1);
+            const idx = future.indexOf(v);
+            why = idx === -1
+              ? "it is never used again"
+              : `it is not needed again until step ${i + 2 + idx}, later than the other pages`;
+          }
+          body = `MISS (page fault). All frames are full, so page ${v} is swapped OUT of Frame ${s.slot + 1}\nbecause ${why}, and page ${page} is swapped IN.`;
+        }
+
+        const hitPct = ((100.0 * hits) / (i + 1)).toFixed(2);
+        const missPct = ((100.0 * miss) / (i + 1)).toFixed(2);
+        return `${head}${body}\nSo far: ${hits} hit(s), ${miss} miss(es) -> hit ratio = ${hits}/${i + 1} = ${hitPct}%, miss ratio = ${miss}/${i + 1} = ${missPct}%`;
+      }
+
+      function renderStepGridHtml(view) {
+        const { res, cur, showAll } = view;
+        const steps = res.steps;
+        const n = steps.length;
+        const nFrames = n ? steps[0].frames.length : 0;
+        const cell = 44;
+        const headW = 108;
+        const totalW = headW + n * cell + 16;
+        const totalH = 12 + cell * (nFrames + 3);
+
+        const rowLabels = [
+          "Reference",
+          ...Array.from({ length: nFrames }, (_, f) => `Frame ${f + 1}`),
+          "Hit / Miss",
+          "Swap out"
+        ];
+
+        let labelsSvg = "";
+        rowLabels.forEach((lab, r) => {
+          const isBold = r === 0 || r >= nFrames + 1;
+          labelsSvg += `
+            <text x="${headW - 10}" y="${6 + r * cell + cell / 2 + 4}" text-anchor="end" font-size="11" font-weight="${isBold ? "700" : "500"}" fill="#1d2430">${lab}</text>
+          `;
+        });
+
+        let colsSvg = "";
+        steps.forEach((s, j) => {
+          const x = headW + j * cell;
+          const shown = showAll || j <= cur;
+
+          colsSvg += `
+            <text x="${x + cell / 2}" y="${6 + cell / 2 + 4}" text-anchor="middle" font-size="12" font-weight="700" fill="${shown ? "#1f3a5f" : "#b8c0cc"}">${s.page}</text>
+          `;
+
+          for (let f = 0; f < nFrames; f++) {
+            const yy = 6 + (f + 1) * cell;
+            const val = shown ? s.frames[f] : null;
+            const newIn = shown && s.fault && s.slot === f;
+            let fill = "#ffffff";
+            if (newIn) fill = "#fde3e3";
+            else if (shown && !s.fault) fill = "#e6f5ec";
+            else if (val !== null && val !== undefined) fill = "#f3f6fb";
+
+            colsSvg += `<rect x="${x}" y="${yy}" width="${cell}" height="${cell}" fill="${fill}" stroke="#c9d1dd" stroke-width="1" />`;
+            if (val !== null && val !== undefined) {
+              colsSvg += `
+                <text x="${x + cell / 2}" y="${yy + cell / 2 + 4}" text-anchor="middle" font-size="12" font-weight="${newIn ? "700" : "500"}" fill="${newIn ? "#d64545" : "#1d2430"}">${val}</text>
+              `;
+            }
+          }
+
+          if (shown) {
+            const yyHit = 6 + (nFrames + 1) * cell;
+            const yyVictim = 6 + (nFrames + 2) * cell;
+            colsSvg += `
+              <text x="${x + cell / 2}" y="${yyHit + cell / 2 + 4}" text-anchor="middle" font-size="10" font-weight="700" fill="${s.fault ? "#d64545" : "#2f9e5b"}">${s.fault ? "Miss" : "Hit"}</text>
+              <text x="${x + cell / 2}" y="${yyVictim + cell / 2 + 4}" text-anchor="middle" font-size="12" font-weight="700" fill="#8a5a00">${s.victim === null || s.victim === undefined ? "" : s.victim}</text>
+            `;
+          }
+        });
+
+        let highlightSvg = "";
+        if (!showAll && n > 0) {
+          const hx = headW + cur * cell;
+          highlightSvg = `<rect x="${hx}" y="6" width="${cell}" height="${cell * (nFrames + 3)}" fill="none" stroke="#2e6fd8" stroke-width="3" />`;
+        }
+
+        return `
+          <div id="page-grid-scroll-${res.name}" class="w-full overflow-x-auto custom-scroll bg-white p-1">
+            <svg width="${totalW}" height="${totalH}" viewBox="0 0 ${totalW} ${totalH}" class="block select-none">
+              ${labelsSvg}
+              ${colsSvg}
+              ${highlightSvg}
+            </svg>
+          </div>
+        `;
+      }
+
+      function refreshStepView(algoName) {
+        const view = state.pageViews[algoName];
+        if (!view) return;
+        const container = document.getElementById(`page-step-container-${algoName}`);
+        if (!container) return;
+        const n = view.res.steps.length;
+
+        container.querySelector(".step-grid-box").innerHTML = renderStepGridHtml(view);
+        container.querySelector(".step-pos-label").textContent = view.showAll
+          ? `Showing all ${n} steps`
+          : `Step ${view.cur + 1} of ${n}`;
+        container.querySelector(".step-msg-box").textContent = view.showAll
+          ? `Press Next or Play to go through the reference string one step at a time and see every hit, miss and swap.\nTotal: ${view.res.hits} hits, ${view.res.faults} misses     ->   hit ratio = ${(100 * view.res.hit_ratio).toFixed(2)}%,   miss ratio = ${(100 * view.res.miss_ratio).toFixed(2)}%`
+          : explainStep(view.res, view.refs, view.cur);
+
+        const scroller = document.getElementById(`page-grid-scroll-${algoName}`);
+        if (scroller && !view.showAll && n > 0) {
+          scroller.scrollLeft = Math.max(0, 108 + view.cur * 44 - 260);
+        }
+      }
+
+      function stopPlay(algoName) {
+        if (state.playTimers[algoName]) {
+          clearInterval(state.playTimers[algoName]);
+          state.playTimers[algoName] = null;
+        }
+      }
+
+      function gotoStep(algoName, idx, showAll = false) {
+        stopPlay(algoName);
+        const view = state.pageViews[algoName];
+        if (!view) return;
+        const n = view.res.steps.length;
+        view.cur = Math.max(0, Math.min(idx, n - 1));
+        view.showAll = showAll;
+        refreshStepView(algoName);
+      }
+
+      function playSteps(algoName) {
+        const view = state.pageViews[algoName];
+        if (!view) return;
+        const n = view.res.steps.length;
+        const start = view.showAll || view.cur >= n - 1 ? 0 : view.cur + 1;
+        gotoStep(algoName, start, false);
+
+        state.playTimers[algoName] = setInterval(() => {
+          const v = state.pageViews[algoName];
+          if (!v || !document.getElementById(`page-step-container-${algoName}`)) {
+            stopPlay(algoName);
+            return;
+          }
+          if (v.cur < n - 1) {
+            v.cur += 1;
+            refreshStepView(algoName);
+          } else {
+            stopPlay(algoName);
+          }
+        }, 900);
+      }
+
+      function buildSummaryCard(results, frames, n) {
+        const best = [...results].sort((a, b) => a.faults - b.faults)[0];
+        const tableRows = results.map((r, idx) => `
+          <tr class="${idx % 2 === 1 ? "bg-[#f3f6fb]" : "bg-white"} border-b border-[#e6ebf2]">
+            <td class="py-1.5 px-3 text-center">${r.name}</td>
+            <td class="py-1.5 px-3 text-center">${r.faults}</td>
+            <td class="py-1.5 px-3 text-center">${r.hits}</td>
+            <td class="py-1.5 px-3 text-center">${r.hits}/${n} = ${(100 * r.hit_ratio).toFixed(2)}%</td>
+            <td class="py-1.5 px-3 text-center">${r.faults}/${n} = ${(100 * r.miss_ratio).toFixed(2)}%</td>
+          </tr>
+        `).join("");
+
+        const cardsHtml = results.map((r) => {
+          const isBest = r === best;
+          return `
+            <div class="flex-1 min-w-[200px] border-2 ${isBest ? "border-[#2f9e5b]" : "border-[#c9d1dd]"} bg-[#f7f9fc] p-3 space-y-0.5 rounded-lg">
+              <div class="text-xs sm:text-sm font-bold ${isBest ? "text-[#2f9e5b]" : "text-[#1d2430]"}">
+                ${r.name}${isBest ? "   (fewest faults)" : ""}
+              </div>
+              <div class="text-base sm:text-lg font-bold text-[#2f9e5b]">
+                Hit ratio   ${(100 * r.hit_ratio).toFixed(2)}%
+              </div>
+              <div class="text-base sm:text-lg font-bold text-[#d64545]">
+                Miss ratio ${(100 * r.miss_ratio).toFixed(2)}%
+              </div>
+              <div class="text-xs text-[#5b6676]">
+                ${r.hits} hits, ${r.faults} misses (page faults)
+              </div>
+            </div>
+          `;
+        }).join("");
+
+        const chart1 = renderBarChartSvg(
+          results.map((r) => r.name),
+          [
+            { name: "Faults", values: results.map((r) => r.faults), color: "#d64545" },
+            { name: "Hits", values: results.map((r) => r.hits), color: "#2f9e5b" }
+          ],
+          "Page faults vs hits",
+          { width: 430, height: 215 }
+        );
+
+        const chart2 = renderBarChartSvg(
+          results.map((r) => r.name),
+          [
+            { name: "Hit %", values: results.map((r) => 100 * r.hit_ratio), color: "#2f9e5b" },
+            { name: "Miss %", values: results.map((r) => 100 * r.miss_ratio), color: "#d64545" }
+          ],
+          "Hit / miss ratio (%)",
+          { width: 430, height: 215, fmtVal: (v) => v.toFixed(0) }
+        );
+
+        return `
+          <div class="bg-white rounded-xl border border-[#d5dce8] p-4 space-y-3">
+            <h3 class="text-base font-bold text-[#1f3a5f]">Summary: Hit / Miss Ratios</h3>
+            <p class="text-sm font-bold text-[#1d2430]">Results for ${frames} frames and ${n} page references</p>
+
+            <div class="overflow-x-auto custom-scroll border border-[#c9d1dd] rounded-lg">
+              <table class="w-full text-xs sm:text-sm border-collapse min-w-[540px]">
+                <thead>
+                  <tr class="bg-[#dde5f1] text-[#1f3a5f] font-bold">
+                    <th class="py-2 px-3 text-center">Algorithm</th>
+                    <th class="py-2 px-3 text-center">Page Faults (Misses)</th>
+                    <th class="py-2 px-3 text-center">Hits</th>
+                    <th class="py-2 px-3 text-center">Hit Ratio</th>
+                    <th class="py-2 px-3 text-center">Miss Ratio</th>
+                  </tr>
+                </thead>
+                <tbody>${tableRows}</tbody>
+              </table>
+            </div>
+
+            <div class="flex flex-wrap gap-2.5">${cardsHtml}</div>
+
+            <p class="text-xs text-[#5b6676]">
+              Hit ratio = hits / references &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; Miss ratio = page faults / references &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; Hit ratio + Miss ratio = 100%
+            </p>
+
+            <div class="grid grid-cols-1 xl:grid-cols-2 gap-3 pt-1">
+              ${chart1}
+              ${chart2}
+            </div>
+          </div>
+        `;
+      }
+
+      function buildStepSectionHtml(res, refs) {
+        const n = res.steps.length;
+        state.pageViews[res.name] = { res, refs, cur: Math.max(0, n - 1), showAll: true };
+
+        return `
+          <div id="page-step-container-${res.name}" class="bg-white rounded-xl border border-[#d5dce8] p-4 space-y-2.5">
+            <h3 class="text-base font-bold text-[#1f3a5f]">${res.name}</h3>
+            <p class="text-sm font-bold text-[#1d2430]">${res.name} - step by step (swap in / swap out)</p>
+
+            <div class="rounded-lg bg-[#eef3fb] px-3.5 py-2 space-y-0.5">
+              <div class="text-xs sm:text-sm font-bold text-[#1f3a5f]">
+                Page faults (misses) = ${res.faults} &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; Hits = ${res.hits}
+              </div>
+              <div class="flex flex-wrap gap-6 text-xs sm:text-sm font-bold">
+                <span class="text-[#2f9e5b]">Hit ratio = ${res.hits}/${n} = ${(100 * res.hit_ratio).toFixed(2)}%</span>
+                <span class="text-[#d64545]">Miss ratio = ${res.faults}/${n} = ${(100 * res.miss_ratio).toFixed(2)}%</span>
+              </div>
+            </div>
+
+            <div class="step-grid-box">${renderStepGridHtml(state.pageViews[res.name])}</div>
+
+            <div class="flex flex-wrap items-center gap-1.5 pt-1">
+              <button type="button" data-step-act="first" data-algo="${res.name}" class="px-2.5 py-1 rounded bg-[#e8ecf3] hover:bg-[#dce2ed] text-xs font-medium text-[#1d2430] transition">
+                |&lt; First
+              </button>
+              <button type="button" data-step-act="prev" data-algo="${res.name}" class="px-2.5 py-1 rounded bg-[#e8ecf3] hover:bg-[#dce2ed] text-xs font-medium text-[#1d2430] transition">
+                &lt; Previous
+              </button>
+              <button type="button" data-step-act="next" data-algo="${res.name}" class="px-2.5 py-1 rounded bg-[#e8ecf3] hover:bg-[#dce2ed] text-xs font-medium text-[#1d2430] transition">
+                Next &gt;
+              </button>
+              <button type="button" data-step-act="play" data-algo="${res.name}" class="px-2.5 py-1 rounded bg-[#e8ecf3] hover:bg-[#dce2ed] text-xs font-medium text-[#1d2430] transition">
+                Play
+              </button>
+              <button type="button" data-step-act="all" data-algo="${res.name}" class="px-2.5 py-1 rounded bg-[#e8ecf3] hover:bg-[#dce2ed] text-xs font-medium text-[#1d2430] transition">
+                Show All
+              </button>
+              <span class="step-pos-label text-xs font-bold text-[#1d2430] ml-2">
+                Showing all ${n} steps
+              </span>
+            </div>
+
+            <div class="step-msg-box rounded-lg border border-[#f0d9a8] bg-[#fffaf0] px-3.5 py-2.5 text-xs sm:text-sm text-[#1d2430] whitespace-pre-line leading-relaxed">
+              Press Next or Play to go through the reference string one step at a time and see every hit, miss and swap.
+Total: ${res.hits} hits, ${res.faults} misses     ->   hit ratio = ${(100 * res.hit_ratio).toFixed(2)}%,   miss ratio = ${(100 * res.miss_ratio).toFixed(2)}%
+            </div>
+
+            <p class="text-xs text-[#5b6676]">
+              Red cell = page swapped IN at that step (miss). Green column = hit. 'Swap out' row = page removed from memory. Use Next / Play to watch every swap.
+            </p>
+          </div>
+        `;
+      }
+
+      function bindStepButtons() {
+        resultsEl.querySelectorAll("[data-step-act]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const act = btn.getAttribute("data-step-act");
+            const algo = btn.getAttribute("data-algo");
+            const v = state.pageViews[algo];
+            if (!v) return;
+            const n = v.res.steps.length;
+            if (act === "first") gotoStep(algo, 0, false);
+            else if (act === "prev") gotoStep(algo, v.showAll ? n - 2 : v.cur - 1, false);
+            else if (act === "next") gotoStep(algo, v.showAll ? 0 : v.cur + 1, false);
+            else if (act === "play") playSteps(algo);
+            else if (act === "all") gotoStep(algo, n - 1, true);
+          });
+        });
+      }
+
+      function runSim(live = false) {
+        try {
+          clearAllPlayTimers();
+          const fr = parseInts(eFrames.value, "Number of frames", { positive: true });
+          if (fr.length !== 1) {
+            throw new Error("Number of frames: enter a single number.");
+          }
+          const refs = parseInts(eRefs.value, "Reference string");
+          clearSimError();
+          state.pageViews = {};
+          const results = runAllPageAlgorithms(refs, fr[0]);
+
+          resultsEl.innerHTML =
+            buildSummaryCard(results, fr[0], refs.length) +
+            results.map((r) => buildStepSectionHtml(r, refs)).join("");
+
+          bindStepButtons();
+        } catch (err) {
+          showSimError(err.message || String(err), live);
+        }
+      }
+
+      function loadSample() {
+        eFrames.value = "3";
+        eRefs.value = "7 0 1 2 0 3 0 4 2 3 0 3 2 1 2 0 1 7 0 1";
+        runSim(true);
+      }
+
+      function clearInputs() {
+        clearAllPlayTimers();
+        eFrames.value = "";
+        eRefs.value = "";
+        resultsEl.innerHTML = "";
+        clearSimError();
+      }
+
+      [eFrames, eRefs].forEach((el) => {
+        el.addEventListener("input", () => scheduleLiveUpdate(runSim));
+      });
+      document.getElementById("sim-run-btn").addEventListener("click", () => runSim(false));
+      document.getElementById("sim-sample-btn").addEventListener("click", loadSample);
+      document.getElementById("sim-clear-btn").addEventListener("click", clearInputs);
+
+      loadSample();
+    }
+
+    function navigateTo(screenKey) {
+      state.screen = screenKey;
+      document.querySelectorAll(".top-nav-btn").forEach((btn) => {
+        const active = btn.getAttribute("data-nav") === screenKey;
+        btn.classList.toggle("bg-white/15", active);
+        btn.classList.toggle("text-white", active);
+        btn.classList.toggle("font-semibold", active);
+      });
+
+      if (screenKey === "menu") renderMainMenu();
+      else if (screenKey === "cpu") renderCPUScreen();
+      else if (screenKey === "mem") renderMemoryScreen();
+      else if (screenKey === "page") renderPageScreen();
+      else renderMainMenu();
+
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+
+    document.getElementById("brand-home-btn").addEventListener("click", () => navigateTo("menu"));
+    document.querySelectorAll(".top-nav-btn").forEach((btn) => {
+      btn.addEventListener("click", () => navigateTo(btn.getAttribute("data-nav")));
+    });
+
+    navigateTo("menu");
+  </script>
+</body>
+</html>
